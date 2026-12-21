@@ -84,7 +84,7 @@ for path in ["a.jpg", "b.jpg", "c.jpg"]:
 - GeoCalib predicts the camera model and gravity/up vector from a single image.
 - The warp uses `H = K R K^{-1}` with the verified rotation convention that maps the estimated up-vector onto image-up (`[0, -1, 0]`).
 - Interpolation is `cv2.INTER_LANCZOS4`. Invalid warp borders stay empty and are removed by the crop; nothing is inpainted.
-- `keep_aspect` searches for the largest inscribed axis-aligned rectangle whose width/height matches the source photo, with no black border pixels. The crop keeps native warped resolution, so the output pixel size can differ from the input while the aspect ratio stays the same.
+- `keep_aspect` searches for the largest inscribed axis-aligned rectangle whose width/height matches the source photo, with no black border pixels. The rectangle stays centered on the warped original image center so a downward-tilted shot keeps ceilings, windows, and upper walls instead of sliding onto the floor. The crop keeps native warped resolution, so the output pixel size can differ from the input while the aspect ratio stays the same.
 - `simple_radial` undistorts with the recovered distortion before the leveling warp.
 
 ## Tests

@@ -19,6 +19,7 @@ class WarpResult:
     mask: np.ndarray
     homography: np.ndarray
     canvas_size: tuple[int, int]
+    source_center: tuple[float, float]
 
 
 def warp_to_level(
@@ -71,9 +72,15 @@ def warp_to_level(
         kernel = np.ones((MASK_ERODE, MASK_ERODE), dtype=np.uint8)
         mask = cv2.erode(mask, kernel)
 
+    source_center = cv2.perspectiveTransform(
+        np.array([[[width / 2.0, height / 2.0]]], dtype=np.float64),
+        canvas_h,
+    )[0, 0]
+
     return WarpResult(
         image=warped,
         mask=mask,
         homography=canvas_h,
         canvas_size=(out_w, out_h),
+        source_center=(float(source_center[0]), float(source_center[1])),
     )

@@ -9,6 +9,7 @@ import numpy as np
 
 CropMode = Literal["keep_aspect", "max_area", "none"]
 CropBox = Tuple[int, int, int, int]  # x0, y0, x1, y1
+Center = Tuple[float, float]
 
 
 def _as_bool_mask(mask: np.ndarray) -> np.ndarray:
@@ -90,16 +91,93 @@ def _aspect_size(width: int, aspect: float) -> tuple[int, int]:
     return width, height
 
 
-def _best_position(valid_top_left: np.ndarray, rect_h: int, rect_w: int, canvas_h: int, canvas_w: int) -> tuple[int, int]:
-    ys, xs = np.nonzero(valid_top_left)
-    target_y = (canvas_h - rect_h) / 2.0
-    target_x = (canvas_w - rect_w) / 2.0
-    idx = int(np.argmin((ys - target_y) ** 2 + (xs - target_x) ** 2))
+def resolve_crop_center(mask: np.ndarray, center: Center | None = None) -> Center:
+    """Return a usable crop anchor, snapping to the nearest valid pixel if needed."""
+    valid = _as_bool_mask(mask)
+    canvas_h, canvas_w = valid.shape
+    if center is None:
+        ys, xs = np.nonzero(valid)
+        if len(xs) == 0:
+            return canvas_w / 2.0, canvas_h / 2.0
+        return float(xs.mean()), float(ys.mean())
+
+    cx = float(np.clip(center[0], 0.0, max(canvas_w - 1, 0)))
+    cy = float(np.clip(center[1], 0.0, max(canvas_h - 1, 0)))
+    ix, iy = int(round(cx)), int(round(cy))
+    ix = min(max(ix, 0), canvas_w - 1)
+    iy = min(max(iy, 0), canvas_h - 1)
+    if valid[iy, ix]:
+        return cx, cy
+
+    ys, xs = np.nonzero(valid)
+    if len(xs) == 0:
+        return cx, cy
+    idx = int(np.argmin((xs - cx) ** 2 + (ys - cy) ** 2))
+    return float(xs[idx]), float(ys[idx])
+
+
+def _center_tolerance(canvas_h: int, canvas_w: int) -> tuple[float, float]:
+    """Allowed crop-center drift from the warped original image center."""
+    return max(8.0, 0.04 * canvas_w), max(8.0, 0.04 * canvas_h)
+
+
+def _best_centered_position(
+    hits: np.ndarray,
+    rect_h: int,
+    rect_w: int,
+    cx: float,
+    cy: float,
+    canvas_h: int,
+    canvas_w: int,
+) -> tuple[int, int] | None:
+    """Pick the valid placement whose rectangle center stays near ``(cx, cy)``."""
+    ys, xs = np.nonzero(hits)
+    if len(xs) == 0:
+        return None
+    rect_cx = xs + rect_w / 2.0
+    rect_cy = ys + rect_h / 2.0
+    tol_x, tol_y = _center_tolerance(canvas_h, canvas_w)
+    close = (np.abs(rect_cx - cx) <= tol_x) & (np.abs(rect_cy - cy) <= tol_y)
+    if not np.any(close):
+        return None
+    xs, ys = xs[close], ys[close]
+    rect_cx = xs + rect_w / 2.0
+    rect_cy = ys + rect_h / 2.0
+    idx = int(np.argmin((rect_cx - cx) ** 2 + (rect_cy - cy) ** 2))
     return int(xs[idx]), int(ys[idx])
 
 
-def largest_aspect_rectangle(mask: np.ndarray, aspect: float) -> CropBox:
-    """Largest all-valid axis-aligned rectangle with width/height ≈ ``aspect``."""
+def _find_centered_box(
+    integral: np.ndarray,
+    canvas_h: int,
+    canvas_w: int,
+    width: int,
+    aspect: float,
+    cx: float,
+    cy: float,
+) -> CropBox | None:
+    rect_w, rect_h = _aspect_size(width, aspect)
+    if rect_h < 1 or rect_h > canvas_h or rect_w > canvas_w:
+        return None
+    sums = _window_sums(integral, rect_h, rect_w)
+    hits = sums == (rect_w * rect_h)
+    position = _best_centered_position(hits, rect_h, rect_w, cx, cy, canvas_h, canvas_w)
+    if position is None:
+        return None
+    x0, y0 = position
+    return x0, y0, x0 + rect_w, y0 + rect_h
+
+
+def largest_aspect_rectangle(
+    mask: np.ndarray, aspect: float, center: Center | None = None
+) -> CropBox:
+    """Largest same-aspect rectangle that stays centered on ``center``.
+
+    Downward-tilted warps produce a valid trapezoid that is wider at the floor.
+    Maximizing area alone slides the crop to that wide bottom edge. This search
+    keeps the rectangle around the warped original image center so ceilings,
+    windows, and upper walls stay in frame.
+    """
     if aspect <= 0:
         raise ValueError(f"aspect must be positive, got {aspect}")
     valid = _as_bool_mask(mask)
@@ -107,6 +185,7 @@ def largest_aspect_rectangle(mask: np.ndarray, aspect: float) -> CropBox:
     if canvas_h == 0 or canvas_w == 0 or not valid.any():
         raise ValueError("Cannot crop an empty validity mask.")
 
+    cx, cy = resolve_crop_center(valid, center)
     integral = _integral(valid)
     max_width = min(canvas_w, max(1, int(round(canvas_h * aspect))))
     lo, hi = 1, max_width
@@ -114,14 +193,7 @@ def largest_aspect_rectangle(mask: np.ndarray, aspect: float) -> CropBox:
 
     while lo <= hi:
         mid = (lo + hi) // 2
-        rect_w, rect_h = _aspect_size(mid, aspect)
-        found = None
-        if 1 <= rect_h <= canvas_h and rect_w <= canvas_w:
-            sums = _window_sums(integral, rect_h, rect_w)
-            hits = sums == (rect_w * rect_h)
-            if np.any(hits):
-                x0, y0 = _best_position(hits, rect_h, rect_w, canvas_h, canvas_w)
-                found = (x0, y0, x0 + rect_w, y0 + rect_h)
+        found = _find_centered_box(integral, canvas_h, canvas_w, mid, aspect, cx, cy)
         if found is not None:
             best = found
             lo = mid + 1
@@ -132,19 +204,12 @@ def largest_aspect_rectangle(mask: np.ndarray, aspect: float) -> CropBox:
         raise ValueError("No valid inscribed rectangle found for the requested aspect ratio.")
 
     # Height rounding can make validity non-monotonic, so grow a few pixels
-    # past the binary-search result when a larger exact-aspect crop still fits.
+    # past the binary-search result when a larger centered crop still fits.
     width = best[2] - best[0]
     grow_limit = min(canvas_w, width + 32)
     while width < grow_limit:
         next_w = width + 1
-        rect_w, rect_h = _aspect_size(next_w, aspect)
-        grown = None
-        if 1 <= rect_h <= canvas_h and rect_w <= canvas_w:
-            sums = _window_sums(integral, rect_h, rect_w)
-            hits = sums == (rect_w * rect_h)
-            if np.any(hits):
-                x0, y0 = _best_position(hits, rect_h, rect_w, canvas_h, canvas_w)
-                grown = (x0, y0, x0 + rect_w, y0 + rect_h)
+        grown = _find_centered_box(integral, canvas_h, canvas_w, next_w, aspect, cx, cy)
         if grown is None:
             break
         best = grown
@@ -152,16 +217,18 @@ def largest_aspect_rectangle(mask: np.ndarray, aspect: float) -> CropBox:
     return best
 
 
-def refine_aspect_rectangle(mask: np.ndarray, box: CropBox, aspect: float) -> CropBox:
-    """Nudge a coarse aspect crop so the integer size matches ``aspect`` closely."""
+def refine_aspect_rectangle(
+    mask: np.ndarray, box: CropBox, aspect: float, center: Center | None = None
+) -> CropBox:
+    """Nudge a coarse aspect crop so it stays centered and matches ``aspect``."""
     valid = _as_bool_mask(mask)
+    cx, cy = resolve_crop_center(valid, center)
     x0, y0, x1, y1 = box
     width, height = x1 - x0, y1 - y0
     target_h = max(1, int(round(width / aspect)))
     if target_h != height and _rect_is_valid(valid, x0, y0, x0 + width, y0 + target_h):
         y1 = y0 + target_h
         height = target_h
-    # Recenter vertically/horizontally by 1px steps while the rectangle stays valid.
     canvas_h, canvas_w = valid.shape
     improved = True
     steps = 0
@@ -169,29 +236,29 @@ def refine_aspect_rectangle(mask: np.ndarray, box: CropBox, aspect: float) -> Cr
     while improved and steps < max_steps:
         steps += 1
         improved = False
-        cx = (x0 + x1) / 2.0
-        cy = (y0 + y1) / 2.0
-        canvas_cx = canvas_w / 2.0
-        canvas_cy = canvas_h / 2.0
+        rect_cx = (x0 + x1) / 2.0
+        rect_cy = (y0 + y1) / 2.0
         candidates = []
-        if cx < canvas_cx:
+        if rect_cx < cx:
             candidates.append((x0 + 1, y0, x1 + 1, y1))
-        elif cx > canvas_cx:
+        elif rect_cx > cx:
             candidates.append((x0 - 1, y0, x1 - 1, y1))
-        if cy < canvas_cy:
+        if rect_cy < cy:
             candidates.append((x0, y0 + 1, x1, y1 + 1))
-        elif cy > canvas_cy:
+        elif rect_cy > cy:
             candidates.append((x0, y0 - 1, x1, y1 - 1))
         for cand in candidates:
-            if _rect_is_valid(valid, *cand):
-                new_cx = (cand[0] + cand[2]) / 2.0
-                new_cy = (cand[1] + cand[3]) / 2.0
-                if (new_cx - canvas_cx) ** 2 + (new_cy - canvas_cy) ** 2 < (cx - canvas_cx) ** 2 + (
-                    cy - canvas_cy
-                ) ** 2:
-                    x0, y0, x1, y1 = cand
-                    improved = True
-                    break
+            if not _rect_is_valid(valid, *cand):
+                continue
+            tol_x, tol_y = _center_tolerance(canvas_h, canvas_w)
+            new_cx = (cand[0] + cand[2]) / 2.0
+            new_cy = (cand[1] + cand[3]) / 2.0
+            if abs(new_cx - cx) > tol_x or abs(new_cy - cy) > tol_y:
+                continue
+            if (new_cx - cx) ** 2 + (new_cy - cy) ** 2 < (rect_cx - cx) ** 2 + (rect_cy - cy) ** 2:
+                x0, y0, x1, y1 = cand
+                improved = True
+                break
     return int(x0), int(y0), int(x1), int(y1)
 
 
@@ -199,6 +266,7 @@ def find_crop_box(
     mask: np.ndarray,
     crop_mode: CropMode = "keep_aspect",
     aspect: float | None = None,
+    center: Center | None = None,
 ) -> CropBox:
     """Return the crop rectangle for ``mask`` under the requested mode."""
     height, width = mask.shape[:2]
@@ -209,8 +277,8 @@ def find_crop_box(
     if crop_mode == "keep_aspect":
         if aspect is None:
             raise ValueError("aspect is required when crop_mode='keep_aspect'")
-        box = largest_aspect_rectangle(mask, aspect)
-        return refine_aspect_rectangle(mask, box, aspect)
+        box = largest_aspect_rectangle(mask, aspect, center=center)
+        return refine_aspect_rectangle(mask, box, aspect, center=center)
     raise ValueError(f"Unknown crop_mode: {crop_mode}")
 
 

@@ -167,7 +167,12 @@ class PhotoStraightener:
         calib = self.calibrate(image_bgr, camera_model=camera_model)
         warped = warp_to_level(calib["image"], calib["K"], calib["up"], strength=float(strength))
         aspect = orig_w / orig_h
-        crop_box = find_crop_box(warped.mask, crop_mode=crop_mode, aspect=aspect)
+        crop_box = find_crop_box(
+            warped.mask,
+            crop_mode=crop_mode,
+            aspect=aspect,
+            center=warped.source_center,
+        )
         cropped = apply_crop(warped.image, crop_box)
         return StraightenResult(
             image=cropped,
