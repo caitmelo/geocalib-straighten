@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geocalib-straighten"
+version = "1.0.0"
+description = "GeoCalib camera calibration plus OpenCV perspective straightening and same-aspect-ratio auto-crop"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE", "LICENSE-WEIGHTS", "NOTICE"]
+authors = [
+    { name = "Caitlin Micallef" },
+]
+keywords = ["geocalib", "straighten", "camera-calibration", "opencv", "real-estate"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+dependencies = [
+    "torch>=2.0",
+    "torchvision>=0.15",
+    "opencv-python-headless>=4.8",
+    "kornia>=0.7",
+    "numpy>=1.23",
+    "matplotlib>=3.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+gpu = ["torch>=2.0", "torchvision>=0.15"]
+
+[project.urls]
+Homepage = "https://github.com/caitmelo/geocalib-straighten"
+Upstream = "https://github.com/cvg/GeoCalib"
+
+[project.scripts]
+geocalib-straighten = "geocalib_straighten.cli:main"
+
+[tool.setuptools]
+packages = ["geocalib", "geocalib_straighten"]
+include-package-data = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
