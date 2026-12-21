@@ -1,0 +1,19 @@
+geocalib-straighten
+Copyright 2026 Caitlin Micallef
+
+This product vendors the GeoCalib inference package from:
+
+  GeoCalib: Learning Single-image Calibration with Geometric Optimization
+  Alexander Veicht, Paul-Edouard Sarlin, Philipp Lindenberger, Marc Pollefeys
+  ECCV 2024
+  https://github.com/cvg/GeoCalib
+  Upstream commit: 1dedb29f94fc11b896c5f572005978aeebccd67f
+
+GeoCalib code is Copyright 2024 ETH Zurich and licensed under the Apache License,
+Version 2.0. See LICENSE.
+
+The vendored file geocalib/misc.py was modified so Jacobian helpers remain
+importable on PyTorch builds that removed torch.jit.script.
+
+GeoCalib pretrained weights are downloaded at runtime from the upstream GitHub
+release and are licensed separately under LICENSE-WEIGHTS (CC BY 4.0).
